@@ -7,7 +7,15 @@
     "dev": "wxt",
     "build": "wxt build",
     "zip": "wxt zip",
+    "site": "wxt zip && cp .output/chrome-mv3/game.js site/game.js && cp .output/ragequit-*-chrome.zip site/ragequit.zip",
     "check": "wxt prepare && tsc --noEmit"
   },
-  "devDependencies": { "typescript": "^5.9.0", "wxt": "^0.21.5" }
+  "devDependencies": {
+    "typescript": "^5.9.0",
+    "wxt": "^0.21.5",
+    "@types/matter-js": "^0.20.0"
+  },
+  "dependencies": {
+    "matter-js": "^0.20.0"
+  }
 }

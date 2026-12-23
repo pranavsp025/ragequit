@@ -1,8 +1,11 @@
 import { createFire, type Mask } from "./fire";
-import { lettersNear, putBack, type Letter } from "./letters";
+import { findPane, lettersNear, putBack, type Letter } from "./letters";
 import soldier1 from "./soldier-1.png?inline";
 import soldier2 from "./soldier-2.png?inline";
 import soldier3 from "./soldier-3.png?inline";
+import nightops1 from "./nightops-1.png?inline";
+import nightops2 from "./nightops-2.png?inline";
+import nightops3 from "./nightops-3.png?inline";
 
 /**
  * A run-and-gun game played on the page itself: every letter is a platform tile and a target.
@@ -33,15 +36,32 @@ type Weapon = "rifle" | "spread" | "rocket";
 const ROCKET = 10, BLAST = 75;                       // rocket speed and explosion radius, px
 const SCORCH = 150;                                  // letters between BLAST and this distance may catch fire
 const HEAT = 3, REACH = 26;                          // how many times a fire can jump on to a new letter, and how far, px
-export type Soldier = { name: string; weapon: Weapon; at: number; url: string; shoulder: { x: number; y: number }; pad?: boolean };
+/** How a soldier looks: his sheet, and in artwork pixels where the arm sits on his body and where the muzzle is from there. */
+type Look = { url: string; shoulder: { x: number; y: number }; barrel: { x: number; y: number }; pad?: boolean };
+export type Soldier = { name: string; weapon: Weapon; at: number } & Look;
 /** Upgrades, in order: `at` is how many letters must be destroyed to become this soldier. */
-export const SOLDIERS: Soldier[] = [
-  { name: "Recruit", weapon: "rifle", at: 0, url: soldier1, shoulder: { x: 125, y: 336 } },
-  { name: "Commando", weapon: "spread", at: 25, url: soldier2, shoulder: { x: 104, y: 322 } },
-  { name: "Juggernaut", weapon: "rocket", at: 100, url: soldier3, shoulder: { x: 68, y: 326 }, pad: true },
+const RANKS: { name: string; weapon: Weapon; at: number }[] = [
+  { name: "Recruit", weapon: "rifle", at: 0 },
+  { name: "Commando", weapon: "spread", at: 25 },
+  { name: "Juggernaut", weapon: "rocket", at: 100 },
 ];
-export const levelFor = (kills: number) => SOLDIERS.findLastIndex((s) => kills >= s.at);
-const BARREL = { x: 365, y: -14 };                   // muzzle relative to the shoulder when aiming straight ahead
+export type Skin = "nightops" | "classic";
+export const FIRST_SKIN: Skin = "nightops";
+const LOOKS: Record<Skin, Look[]> = {
+  nightops: [
+    { url: nightops1, shoulder: { x: 125, y: 336 }, barrel: { x: 365, y: -40 } },
+    { url: nightops2, shoulder: { x: 140, y: 322 }, barrel: { x: 412, y: -40 } },
+    { url: nightops3, shoulder: { x: 80, y: 326 }, barrel: { x: 400, y: -24 }, pad: true },
+  ],
+  classic: [
+    { url: soldier1, shoulder: { x: 125, y: 336 }, barrel: { x: 365, y: -14 } },
+    { url: soldier2, shoulder: { x: 104, y: 322 }, barrel: { x: 365, y: -14 } },
+    { url: soldier3, shoulder: { x: 68, y: 326 }, barrel: { x: 365, y: -14 }, pad: true },
+  ],
+};
+const army = (skin: Skin): Soldier[] => RANKS.map((r, i) => ({ ...r, ...LOOKS[skin][i] }));
+export const SOLDIERS: Record<Skin, Soldier[]> = { nightops: army("nightops"), classic: army("classic") };
+export const levelFor = (kills: number) => RANKS.findLastIndex((r) => kills >= r.at);
 
 const REJOIN = 500;                                 // ms you stay somewhere before he follows you there
 const EMPTY = 0.1;                                   // a card breaks once no more than this share of its letters is left
@@ -57,9 +77,9 @@ function angleTo({ shoulder }: Soldier, x: number, y: number, face: 1 | -1) {
 }
 
 /** Muzzle position on screen, relative to the sprite's top-left corner. */
-function muzzle({ shoulder }: Soldier, a: number, face: 1 | -1) {
+function muzzle({ shoulder, barrel }: Soldier, a: number, face: 1 | -1) {
   const c = Math.cos(a), s = Math.sin(a)
-  const ax = shoulder.x + BARREL.x * c - BARREL.y * s, ay = shoulder.y + BARREL.x * s + BARREL.y * c
+  const ax = shoulder.x + barrel.x * c - barrel.y * s, ay = shoulder.y + barrel.x * s + barrel.y * c
   return { x: SW / 2 + face * (ax - CX) * K, y: SH + (ay - FEET) * K }
 }
 
@@ -124,21 +144,27 @@ function torn(w: number, h: number, looseRight: boolean) {
 export type Hooks = { onScore: (n: number) => void; onExit: () => void; onBar: (e: Event) => boolean };
 
 /** Starts the game on this canvas. */
-export function play(cv: HTMLCanvasElement, { onScore, onExit, onBar }: Hooks) {
+export function play(cv: HTMLCanvasElement, skin: Skin, { onScore, onExit, onBar }: Hooks) {
     let mode: Mode = "mouse"
     const root = document.documentElement, ctx = cv.getContext("2d")!
     const letters: Letter[] = []
+    // many apps keep the page still and scroll a panel inside it: then that panel is the level
+    const pane = findPane()
+    const top = () => pane ? pane.scrollTop : scrollY
+    const maxScroll = () => pane ? pane.scrollHeight - pane.clientHeight : Math.max(0, root.scrollHeight - innerHeight)
     const oldCursor = root.style.cursor
     root.style.cursor = "crosshair";
     (document.activeElement as HTMLElement | null)?.blur?.()       // or he would type into the page
-    const sheets = SOLDIERS.map((s) => { const i = new Image(); i.src = s.url; return i })   // all loaded up front so an upgrade is instant
+    // all loaded up front, so an upgrade or another character is instant
+    const load = (who: Soldier[]) => who.map((s) => { const i = new Image(); i.src = s.url; return i })
+    const sheets: Record<Skin, HTMLImageElement[]> = { nightops: load(SOLDIERS.nightops), classic: load(SOLDIERS.classic) }
     const flames = createFire(), puff = makePuff(), smoke: Smoke[] = [], embers: Smoke[] = []
     const cards = new Map<Element, Card>()
     const cardOf = new Map<Char, Card>(), touched = new Set<Card>(), swings: Swing[] = [], broken: HTMLElement[] = []
     let chars: Char[] = [], rows = new Map<number, Char[]>()
     const ROW = 40
     const measure = () => {
-      const sy = window.scrollY, sx = window.scrollX
+      const sy = top(), sx = window.scrollX
       const seen = new Map<Element, DOMRect>()
       const cutOff = (l: Letter, x: number, y: number) => l.clips.some((e) => {
         const b = seen.get(e) ?? seen.set(e, e.getBoundingClientRect()).get(e)!
@@ -173,8 +199,8 @@ export function play(cv: HTMLCanvasElement, { onScore, onExit, onBar }: Hooks) {
       measure()
     }
     /** Turn the text around the part of the page on screen into letters. More follows as you move down. */
-    let readAt = scrollY
-    const read = () => { readAt = scrollY; letters.push(...lettersNear()) }
+    let readAt = top()
+    const read = () => { readAt = top(); letters.push(...lettersNear(pane)) }
     read()
     resize()
     document.fonts?.ready.then(measure)
@@ -186,12 +212,11 @@ export function play(cv: HTMLCanvasElement, { onScore, onExit, onBar }: Hooks) {
       rejoin()                                       // onto the text, if there is any in view
     }
     // camera: a float position we ease toward the target, so scrolling glides instead of stepping
-    let cam = scrollY, setByUs = scrollY
+    let cam = top(), setByUs = cam
     // When you scroll, the camera lets go of him and he stays where he is. Move him and it returns to him;
     // stay where you are for REJOIN ms and he comes to you instead.
     let free = false, look: number | null = null, lookedAt = 0
     const letGo = () => { free = true; lookedAt = performance.now() }
-    const maxScroll = () => Math.max(0, document.documentElement.scrollHeight - innerHeight)
     /** Drop in on the part of the page being looked at, above its first line of surviving text. */
     const rejoin = () => {
       const top = cam + 70, seen = chars.filter((c) => c.alive && c.w >= 1 && c.y > top + SH && c.y < cam + innerHeight * 0.85)
@@ -211,12 +236,12 @@ export function play(cv: HTMLCanvasElement, { onScore, onExit, onBar }: Hooks) {
     }
     // scrolled some other way: scrollbar, Page Up / Down, a nav link
     const onScroll = () => {
-      if (Math.abs(scrollY - setByUs) < 2) return
-      cam = setByUs = scrollY; look = null
+      if (Math.abs(top() - setByUs) < 2) return
+      cam = setByUs = top(); look = null
       letGo()
     }
     addEventListener("wheel", onWheel, { passive: false })
-    addEventListener("scroll", onScroll, { passive: true })
+    addEventListener("scroll", onScroll, { passive: true, capture: true })
     const bullets: Bullet[] = [], bits: Bit[] = [], blasts: { x: number; y: number; t: number }[] = [], fires: Fire[] = []
     const keys = new Set<string>()
     let kills = 0, level = 0, glow = 0, raf = 0
@@ -246,7 +271,7 @@ export function play(cv: HTMLCanvasElement, { onScore, onExit, onBar }: Hooks) {
         for (const c of left) destroy(c, 4)
         const { el } = card, r = el.getBoundingClientRect(), w = el.offsetWidth, h = el.offsetHeight
         const looseRight = p.x + SW / 2 - scrollX > r.left + r.width / 2      // the side he is on gives way
-        const dir = looseRight ? 1 : -1, x = (looseRight ? r.right : r.left) + scrollX, y = r.top + scrollY
+        const dir = looseRight ? 1 : -1, x = (looseRight ? r.right : r.left) + scrollX, y = r.top + top()
         Object.assign(el.style, { transition: "none", transformOrigin: looseRight ? "0 0" : "100% 0", clipPath: torn(w, h, looseRight), pointerEvents: "none", opacity: "0.8" })
         broken.push(el)
         swings.push({ el, a: 0, v: dir * 0.004, rest: dir * Math.min(TILT, Math.asin(Math.min(1, SAG / w))) })
@@ -315,7 +340,10 @@ export function play(cv: HTMLCanvasElement, { onScore, onExit, onBar }: Hooks) {
       if (k === "escape") return onExit()
       if (["arrowleft", "arrowright", "arrowup", "arrowdown", " ", "a", "d", "w", "s", "j", "x", "shift"].includes(k)) e.preventDefault()
       keys.add(k)
-      if ((k === " " || k === "w") && p.ground) {
+      // the arrows alone do it all in mouse mode: laptops freeze the touchpad while a letter key or Space is held
+      const arrows = mode === "mouse"
+      if (arrows && k === "arrowdown" && p.ground && !e.repeat) p.drop = 12
+      if ((k === " " || k === "w" || (arrows && k === "arrowup")) && p.ground) {
         if (keys.has("arrowdown") || keys.has("s")) p.drop = 12          // ↓ + jump: drop through the text
         else { p.vy = -JUMP; p.ground = false }
       }
@@ -365,10 +393,14 @@ export function play(cv: HTMLCanvasElement, { onScore, onExit, onBar }: Hooks) {
           if (c.alive && c.x < r && c.x + c.w > l && c.y >= feetBefore - 1 && c.y <= feet) { p.y = c.y - SH; p.vy = 0; p.ground = true; break }
         }
       }
-      if (p.y > document.documentElement.scrollHeight) { free = false; look = null; cam = Math.max(0, maxScroll() - 1); respawn() }   // fell off the page
+      // the bottom of the last screen is solid ground, also when he drops through text
+      const floor = maxScroll() + innerHeight - SH
+      if (p.y >= floor) { p.y = floor; p.vy = 0; p.ground = true }
 
       // camera: keep him between 25% and 60% of the screen height, easing toward that band
-      if (free && (left || right || p.vy < 0) && performance.now() - lookedAt > 250) { free = false; look = null }
+      // moving him brings the camera back, and so does a fall: past the lower part of the screen the page goes with him
+      const falling = p.vy > 6 && p.y - cam > innerHeight * 0.6 && p.y - cam < innerHeight + 300
+      if (free && (left || right || p.vy < 0 || falling) && performance.now() - lookedAt > 250) { free = false; look = null }
       if (free) {
         if (performance.now() - lookedAt > REJOIN) {
           lookedAt = performance.now()
@@ -380,9 +412,9 @@ export function play(cv: HTMLCanvasElement, { onScore, onExit, onBar }: Hooks) {
         const target = sy > innerHeight * 0.6 ? p.y - innerHeight * 0.6 : sy < innerHeight * 0.25 ? p.y - innerHeight * 0.25 : cam
         cam = Math.max(0, Math.min(maxScroll(), cam + (target - cam) * (p.vy > 6 ? 0.25 : 0.12)))
       }
-      if (Math.round(cam) !== Math.round(scrollY)) { setByUs = Math.round(cam); window.scrollTo({ top: setByUs, behavior: "instant" as ScrollBehavior }) }
+      if (Math.round(cam) !== Math.round(top())) { setByUs = Math.round(cam); (pane ?? window).scrollTo({ top: setByUs, behavior: "instant" as ScrollBehavior }) }
 
-      if (Math.abs(scrollY - readAt) > innerHeight * 0.4) { read(); measure() }
+      if (Math.abs(top() - readAt) > innerHeight * 0.4) { read(); measure() }
 
       // aiming
       const mouseAim = mode === "mouse" && pointer !== null
@@ -390,13 +422,13 @@ export function play(cv: HTMLCanvasElement, { onScore, onExit, onBar }: Hooks) {
       if (mouseAim && pointer) {
         const x = pointer.x + scrollX - p.x, y = pointer.y + Math.round(cam) - p.y
         if (Math.abs(x - SW / 2) > 4) p.face = x > SW / 2 ? 1 : -1        // small dead zone, so he doesn't flicker when it is right above him
-        aim = angleTo(SOLDIERS[level], x, y, p.face)
+        aim = angleTo(SOLDIERS[skin][level], x, y, p.face)
       }
 
       // shooting
       if (p.cool > 0) p.cool--
       if (fire && p.cool === 0) {
-        const who = SOLDIERS[level], rocket = who.weapon === "rocket"
+        const who = SOLDIERS[skin][level], rocket = who.weapon === "rocket"
         p.cool = rocket ? 32 : run ? 6 : 8; p.flash = 3
         const m = muzzle(who, aim, p.face), v = rocket ? ROCKET : BULLET
         for (const off of who.weapon === "spread" ? [0, -Math.PI / 4, Math.PI / 4] : [0]) {
@@ -478,18 +510,19 @@ export function play(cv: HTMLCanvasElement, { onScore, onExit, onBar }: Hooks) {
         ctx.beginPath(); ctx.arc(p.x - ox + SW / 2, p.y - oy + SH / 2, 20 + t * 60, 0, Math.PI * 2); ctx.stroke()
         ctx.globalAlpha = 1
       }
-      drawSprite(ctx, SOLDIERS[level], sheets[level], p.x - ox, p.y - oy, { stride: p.t * 1.4, air: !p.ground, moving: Math.abs(p.vx) > 0.5, face: p.face, aim, flash: p.flash > 0 })
+      drawSprite(ctx, SOLDIERS[skin][level], sheets[skin][level], p.x - ox, p.y - oy, { stride: p.t * 1.4, air: !p.ground, moving: Math.abs(p.vx) > 0.5, face: p.face, aim, flash: p.flash > 0 })
     }
     raf = requestAnimationFrame(step)
 
     return {
+      setSkin(s: Skin) { skin = s },
       setMode(m: Mode) { mode = m; root.style.cursor = m === "mouse" ? "crosshair" : oldCursor },
       stop() {
         cancelAnimationFrame(raf)
         removeEventListener("pointermove", onPointer); removeEventListener("pointerdown", press, true)
         removeEventListener("pointerup", release, true); removeEventListener("pointercancel", release); removeEventListener("blur", release)
         for (const k of CLICKS) removeEventListener(k, swallow, true)
-        removeEventListener("keydown", down, true); removeEventListener("keyup", up); removeEventListener("resize", resize); removeEventListener("scroll", onScroll); removeEventListener("wheel", onWheel)
+        removeEventListener("keydown", down, true); removeEventListener("keyup", up); removeEventListener("resize", resize); removeEventListener("scroll", onScroll, true); removeEventListener("wheel", onWheel)
         for (const el of broken) for (const k of ["transition", "transform-origin", "clip-path", "pointer-events", "opacity", "rotate"]) el.style.removeProperty(k)
         root.style.cursor = oldCursor
         putBack()

@@ -7,14 +7,26 @@ const SKIP = "script,style,noscript,textarea,input,select,svg,math,canvas,iframe
 const CLEAR = /^(transparent|rgba\(.*, 0\))$/
 let swaps: { word: HTMLElement; node: Text; text: string }[] = []
 
+/** The panel that scrolls when the page itself doesn't, if there is one. */
+export function findPane(): HTMLElement | null {
+  if (document.documentElement.scrollHeight > innerHeight + 5) return null
+  let best: HTMLElement | null = null, size = innerWidth * innerHeight * 0.3
+  for (const e of document.querySelectorAll<HTMLElement>("body, body *")) {
+    if (e.scrollHeight < e.clientHeight + 50 || e.clientWidth * e.clientHeight <= size) continue
+    if (/auto|scroll|overlay/.test(getComputedStyle(e).overflowY)) { best = e; size = e.clientWidth * e.clientHeight }
+  }
+  return best
+}
+
 /** What an element means for the text in it, worked out once from the outside in. */
-function reader() {
-  const known = new Map<Element, Info>(), scrolls = document.documentElement.scrollHeight > innerHeight + 5
+function reader(pane: HTMLElement | null) {
+  const known = new Map<Element, Info>(), scrolls = pane !== null || document.documentElement.scrollHeight > innerHeight + 5
   return function info(e: Element): Info {
     const old = known.get(e)
     if (old) return old
     const cs = getComputedStyle(e)
     if (e === document.body || !e.parentElement) return { skip: false, card: null, clips: [], bg: cs.backgroundColor }
+    const inside = !pane || (e !== pane && pane.contains(e))       // the frame around the panel neither clips nor pins it
     const up = info(e.parentElement), r = e.getBoundingClientRect(), bg = CLEAR.test(cs.backgroundColor) ? up.bg : cs.backgroundColor
     const sides = [cs.borderTopWidth, cs.borderRightWidth, cs.borderBottomWidth, cs.borderLeftWidth].filter((w) => parseFloat(w) > 0).length
     // a box you can see: an outline, a shadow or its own background, and neither tiny nor page-sized
@@ -23,9 +35,9 @@ function reader() {
     const out: Info = {
       bg,
       // stuck to the screen while the page scrolls under it, so it can't be part of the level
-      skip: up.skip || (scrolls && /fixed|sticky/.test(cs.position)),
+      skip: up.skip || (scrolls && inside && /fixed|sticky/.test(cs.position)),
       card: box ? e as HTMLElement : up.card,
-      clips: cs.overflow === "visible" ? up.clips : [...up.clips, e],
+      clips: cs.overflow === "visible" || !inside ? up.clips : [...up.clips, e],
     }
     known.set(e, out)
     return out
@@ -33,13 +45,14 @@ function reader() {
 }
 
 /** Splits the text within about a screen of the view that isn't split yet. */
-export function lettersNear(): Letter[] {
-  const info = reader(), range = document.createRange(), found: { node: Text; at: Info; color: string }[] = [], out: Letter[] = []
+export function lettersNear(pane: HTMLElement | null): Letter[] {
+  const info = reader(pane), range = document.createRange(), found: { node: Text; at: Info; color: string }[] = [], out: Letter[] = []
   const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
     acceptNode: (n) => n instanceof Element ? (n.matches(SKIP) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP) : n.nodeValue!.trim() ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP,
   })
   while (walker.nextNode()) {
     const node = walker.currentNode as Text, parent = node.parentElement!
+    if (pane && !pane.contains(parent)) continue
     range.selectNodeContents(node)
     const r = range.getBoundingClientRect()
     if (!r.width || r.bottom < -innerHeight || r.top > innerHeight * 2) continue
