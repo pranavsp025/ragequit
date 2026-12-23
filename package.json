@@ -1,0 +1,13 @@
+{
+  "name": "ragequit",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wxt",
+    "build": "wxt build",
+    "zip": "wxt zip",
+    "check": "wxt prepare && tsc --noEmit"
+  },
+  "devDependencies": { "typescript": "^5.9.0", "wxt": "^0.21.5" }
+}
