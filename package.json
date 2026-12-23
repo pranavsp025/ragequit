@@ -1,13 +1,13 @@
 {
   "name": "ragequit",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "type": "module",
   "scripts": {
     "dev": "wxt",
     "build": "wxt build",
     "zip": "wxt zip",
-    "site": "wxt zip && cp .output/chrome-mv3/game.js site/game.js && cp .output/ragequit-*-chrome.zip site/ragequit.zip",
+    "site": "rm -f .output/ragequit-*-chrome.zip && wxt zip && cp .output/chrome-mv3/game.js site/game.js && cp .output/ragequit-*-chrome.zip site/ragequit.zip",
     "check": "wxt prepare && tsc --noEmit"
   },
   "devDependencies": {
